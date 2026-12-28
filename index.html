@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TCG Master</title>
+<link href="https://fonts.googleapis.com/css2?family=Audiowide&family=Chakra+Petch:wght@400;600&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<style>
+:root{color-scheme:dark;--bg:#160830;--card:#23104a;--pink:#ff2bd6;--cyan:#22e6ff;--text:#f4eaff;--up:#3dffa2;--down:#ff4d6d}
+body{margin:0;background:var(--bg);color:var(--text);font:16px 'Chakra Petch',sans-serif}
+header{padding:20px 14px 0;background:linear-gradient(#160830,#4b1064);border-bottom:2px solid var(--pink);box-shadow:0 0 18px var(--pink)}
+h1{font:30px Audiowide,sans-serif;margin:0 0 12px;text-shadow:0 0 12px var(--cyan)}
+nav{display:flex;gap:4px;overflow-x:auto}
+main{padding:14px;max-width:900px;margin:auto}
+button,input,select,.btn{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--cyan);border-radius:4px;padding:9px 11px;text-decoration:none}
+nav button{white-space:nowrap;border-bottom:0}
+nav button.on{background:var(--pink);color:#160830;font-weight:600}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}
+.tile{padding:0;border:0;background:none;text-align:center;font-size:12px}
+.tile img{width:100%;aspect-ratio:63/88;border-radius:6px;background:var(--card)}
+.miss img{filter:grayscale(1);opacity:.4}
+dialog{background:var(--card);color:var(--text);border:2px solid var(--pink);width:min(92vw,420px)}
+dialog img,#preview{max-width:100%;max-height:300px}
+.top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}figure{margin:12px 0;text-align:right;font-size:13px}
+.up{color:var(--up)}.down{color:var(--down)}
+</style></head><body>
+<header><h1>TCG Master</h1><nav id="nav"></nav></header>
+<main id="main"></main><dialog id="dlg"></dialog>
+<script>
+// Für echte Konten: Supabase-Projekt anlegen und hier eintragen.
+// SQL: create table sammlung(user_id uuid primary key references auth.users, data jsonb);
+// alter table sammlung enable row level security;
+// create policy own on sammlung for all using (auth.uid()=user_id) with check (auth.uid()=user_id);
+const SUPABASE_URL='', SUPABASE_KEY='';
+const sb = SUPABASE_URL && window.supabase ? supabase.createClient(SUPABASE_URL,SUPABASE_KEY) : null;
+const $=s=>document.querySelector(s), API='https://api.tcgdex.net/v2/';
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const eur=n=>n==null?'keine Daten':Number(n).toLocaleString('de-DE',{style:'currency',currency:'EUR'});
+let col={}, user=null, lang='de', setId='';
+try{col=JSON.parse(localStorage.getItem('deck')||'{}')}catch(e){}
+async function save(){
+  try{localStorage.setItem('deck',JSON.stringify(col))}catch(e){}
+  if(user){const{error}=await sb.from('sammlung').upsert({user_id:user.id,data:col});if(error)alert('Nicht in der Cloud gespeichert: '+error.message)}
+}
+const get=async p=>{const r=await fetch(API+p);if(!r.ok)throw Error(r.status);return r.json()};
+const tile=(c,l,own)=>`<button class="tile ${own?'':'miss'}" data-id="${esc(c.id)}" data-l="${esc(l)}">${c.image?`<img loading="lazy" src="${esc(c.image)}/low.webp" alt="">`:''}<div>${esc(c.localId)} ${esc(c.name)}</div></button>`;
+const langSel=()=>`<select id="lang">${Object.entries({de:'Deutsch',en:'Englisch',ja:'Japanisch','zh-cn':'Chinesisch (vereinfacht)','zh-tw':'Chinesisch (traditionell)',ko:'Koreanisch',fr:'Französisch',it:'Italienisch',es:'Spanisch','es-mx':'Spanisch (Mexiko)','pt-br':'Portugiesisch (Brasilien)','pt-pt':'Portugiesisch (Portugal)',nl:'Niederländisch',pl:'Polnisch',ru:'Russisch',th:'Thai',id:'Indonesisch'}).map(([v,n])=>`<option value="${v}" ${v==lang?'selected':''}>${n}</option>`).join('')}</select>`;
+const prices=p=>({trend:p.trend??null,avg1:p.avg1??null,avg7:p.avg7??null,avg30:p.avg30??null});
+function chart(a){
+  const v=['avg30','avg7','avg1','trend'].map(k=>a.reduce((s,c)=>s+(+(c[k]??c.trend)||0),0));
+  if(!v[3])return '';
+  const min=Math.min(...v),max=Math.max(...v),y=x=>65-(x-min)/(max-min||1)*60,d=v[3]-v[0];
+  return `<figure><svg viewBox="0 0 120 70" width="150" role="img" aria-label="Wertverlauf">${[1,2,3].map(i=>`<rect x="${i*40-32}" width="24" y="${Math.min(y(v[i-1]),y(v[i]))}" height="${Math.max(2,Math.abs(y(v[i])-y(v[i-1])))}" style="fill:var(--${v[i]<v[i-1]?'down':'up'})"/>`).join('')}</svg><figcaption class="${d<0?'down':'up'}">30 Tage: ${d<0?'':'+'}${eur(d)}</figcaption></figure>`;
+}
+let fresh=false;
+async function refresh(){
+  if(fresh)return;fresh=true;let changed=false;
+  await Promise.all(Object.values(col).map(async c=>{try{const p=(await get(c.lang+'/cards/'+encodeURIComponent(c.id))).pricing?.cardmarket;if(p){Object.assign(c,prices(p));changed=true}}catch(e){}}));
+  if(changed){save();if($('#nav .on').textContent=='Mein Binder')go('Mein Binder')}
+}
+async function mine(box){
+  const by={};Object.values(col).forEach(c=>{const k=c.lang+'|'+(c.set||c.id.slice(0,c.id.lastIndexOf('-')));by[k]=(by[k]||0)+1});
+  if(!Object.keys(by).length){box.textContent='Du hast noch keine Karte gespeichert.';return}
+  try{
+    const list=[];
+    for(const l of new Set(Object.keys(by).map(k=>k.split('|')[0])))for(const s of await get(l+'/sets'))if(by[l+'|'+s.id])list.push({l,id:s.id,name:s.name,n:by[l+'|'+s.id],total:s.cardCount?.total});
+    list.sort((a,b)=>a.name.localeCompare(b.name,'de'));
+    box.innerHTML='<b style="width:100%">Deine Sets</b>'+list.map(x=>`<button data-l="${esc(x.l)}" data-s="${esc(x.id)}">${esc(x.name)}${x.l=='de'?'':' ('+esc(x.l)+')'}: ${x.n} von ${esc(x.total)}</button>`).join('');
+    box.onclick=e=>{const b=e.target.closest('button');if(b){lang=b.dataset.l;setId=b.dataset.s;views['Master Set']()}};
+  }catch(e){box.textContent='Deine Sets konnten nicht geladen werden.'}
+}
+const views={
+ 'Karte scannen':()=>{
+  $('#main').innerHTML=`<label class="btn">Foto aufnehmen<input id="photo" type="file" accept="image/*" capture="environment" hidden></label><br><img id="preview" alt="">
+  <p>Die automatische Erkennung kommt in Version 2. Such die Karte bis dahin mit Namen.</p>
+  <div class="row">${langSel()}<input id="q" placeholder="Name in der Kartensprache, z. B. Glurak"><input id="nr" placeholder="Nummer (optional)" size="14"><button id="go">Karte suchen</button></div><div id="res" class="grid"></div>`;
+  $('#lang').onchange=e=>lang=e.target.value;
+  $('#photo').onchange=e=>{if(e.target.files[0])$('#preview').src=URL.createObjectURL(e.target.files[0])};
+  $('#go').onclick=async()=>{const r=$('#res');r.textContent='Suche …';try{
+    let l=await get(lang+'/cards?name='+encodeURIComponent($('#q').value.trim()));
+    const n=$('#nr').value.split('/')[0].trim();if(n)l=l.filter(c=>c.localId==n);
+    r.innerHTML=l.map(c=>tile(c,lang,true)).join('')||'Nichts gefunden. Prüfe Name und Sprache.'}catch(e){r.textContent='Keine Verbindung zum Kartendienst. Öffne die App über deinen Netlify-Link.'}};
+ },
+ 'Mein Binder':()=>{
+  const a=Object.values(col), sum=k=>a.reduce((s,c)=>s+(+c[k]||0),0);
+  const paid=a.filter(c=>c.paid&&c.trend!=null), diff=paid.reduce((s,c)=>s+c.trend-c.paid,0);
+  $('#main').innerHTML=`<div class="top"><p>${a.length} Karten<br>Marktwert ${eur(sum('trend'))}<br><span class="${diff<0?'down':'up'}">Gewinn/Verlust: ${eur(diff)}</span></p>${chart(a)}</div><div class="grid">${a.map(c=>tile(c,c.lang,true)).join('')||'Noch leer. Such deine erste Karte unter „Karte scannen“.'}</div>`;
+  refresh();
+ },
+ 'Master Set':async()=>{
+  $('#main').innerHTML=`<div id="mine" class="row"></div><div class="row">${langSel()}<select id="set"><option value="">Set wählen</option></select></div><p id="stat"></p><div id="res" class="grid"></div>`;
+  $('#lang').onchange=e=>{lang=e.target.value;setId='';views['Master Set']()};
+  const sel=$('#set'), res=$('#res'), stat=$('#stat');
+  const show=async()=>{if(!setId)return;try{const s=await get(lang+'/sets/'+setId);
+    const have=s.cards.filter(c=>col[lang+':'+c.id]).length;
+    stat.textContent=`${s.name} (${(s.releaseDate||'').slice(0,4)}): ${have} von ${s.cards.length}, es fehlen ${s.cards.length-have}`;
+    res.innerHTML=s.cards.map(c=>tile(c,lang,col[lang+':'+c.id])).join('')}catch(e){stat.textContent='Set konnte nicht geladen werden.'}};
+  sel.onchange=()=>{setId=sel.value;show()};
+  mine($('#mine'));
+  try{(await get(lang+'/sets')).sort((a,b)=>a.name.localeCompare(b.name,lang)).forEach(s=>sel.add(new Option(s.name,s.id)));sel.value=setId;show()}catch(e){stat.textContent='Keine Verbindung zum Kartendienst. Öffne die App über deinen Netlify-Link.'}
+ },
+ 'Mein Profil':()=>{
+  $('#main').innerHTML=!sb?'<p>Konten sind noch nicht eingerichtet. Deine Sammlung liegt nur in diesem Browser.</p>'
+  :user?`<p>Angemeldet als ${esc(user.email)}</p><button id="out">Abmelden</button>`
+  :`<div class="row"><input id="em" type="email" placeholder="E-Mail"><input id="pw" type="password" placeholder="Passwort"><button id="in">Anmelden</button><button id="reg">Konto anlegen</button></div>`;
+  const auth=async f=>{const{data,error}=await sb.auth[f]({email:$('#em').value,password:$('#pw').value});if(error)return alert(error.message);if(!data.session)return alert('Bitte bestätige deine E-Mail.');location.reload()};
+  if($('#in')){$('#in').onclick=()=>auth('signInWithPassword');$('#reg').onclick=()=>auth('signUp')}
+  if($('#out'))$('#out').onclick=async()=>{await sb.auth.signOut();try{localStorage.removeItem('deck')}catch(e){}location.reload()};
+ }
+};
+function go(n){$('#nav').innerHTML=Object.keys(views).map(v=>`<button class="${v==n?'on':''}">${v}</button>`).join('');views[n]()}
+$('#nav').onclick=e=>{if(e.target.tagName=='BUTTON')go(e.target.textContent)};
+async function open(id,l){
+  const d=$('#dlg');d.innerHTML='Lade …';d.showModal();
+  let c;try{c=await get(l+'/cards/'+encodeURIComponent(id))}catch(e){d.innerHTML='Karte konnte nicht geladen werden.<form method="dialog"><button>Schließen</button></form>';return}
+  const p=c.pricing?.cardmarket||{}, key=l+':'+id, m=col[key]||{};
+  const q=encodeURIComponent(`${c.name} ${c.localId}/${c.set.cardCount?.official??''}`);
+  const ch=(v,t)=>v&&p.avg30?`<span class="${v<p.avg30?'down':'up'}">${t}: ${eur(v)}</span>`:`<span>${t}: ${eur(v)}</span>`;
+  d.innerHTML=`${c.image?`<img src="${esc(c.image)}/high.webp" alt="">`:''}<h2>${esc(c.name)}</h2>
+  <p>${esc(c.set.name)}, Nr. ${esc(c.localId)}, ${esc(c.rarity)}</p>
+  <p>Cardmarket-Trend: <b>${eur(p.trend)}</b><br>Schnitt 30 Tage: ${eur(p.avg30)}<br>${ch(p.avg7,'7 Tage')}<br>${ch(p.avg1,'1 Tag')}</p>
+  ${m.wish&&p.trend>=m.wish?'<p class="up">Wunschpreis laut Cardmarket-Trend erreicht</p>':''}
+  <div class="row"><a class="btn" target="_blank" href="https://www.ebay.de/sch/i.html?_nkw=${q}&LH_Sold=1&LH_Complete=1">Verkauft auf eBay.de</a><a class="btn" target="_blank" href="https://www.ebay.com/sch/i.html?_nkw=${q}&LH_Sold=1&LH_Complete=1">eBay international</a><a class="btn" id="psa" target="_blank">Karte bei PSA finden</a></div>
+  <div class="row"><input id="paid" type="number" step="0.01" placeholder="Bezahlt €" value="${esc(m.paid)}"><input id="wish" type="number" step="0.01" placeholder="Wunschpreis €" value="${esc(m.wish)}">
+  <select id="gr">${['Nicht gegradet','PSA','BGS','CGC','GSG','AP Grading','Andere'].map(x=>`<option ${x==m.gr?'selected':''}>${x}</option>`).join('')}</select><input id="note" type="number" step="0.5" min="1" max="10" placeholder="Note" value="${esc(m.note)}"></div>
+  <div class="row"><button id="add">In Sammlung speichern</button>${col[key]?'<button id="del">Entfernen</button>':''}<button id="x">Schließen</button></div>`;
+  const psa=$('#psa'), link=x=>psa.href='https://www.google.com/search?q='+encodeURIComponent(`(site:psacard.com/priceguide OR site:psacard.com/auctionprices) ${x.name} ${x.set.name} ${x.localId}`);
+  link(c);if(!['ja','ko','zh-cn','zh-tw','th','id','en'].includes(l))get('en/cards/'+encodeURIComponent(id)).then(link).catch(()=>{});
+  const done=()=>{d.close();const n=$('#nav .on').textContent;if(n!='Karte scannen')go(n)};
+  $('#x').onclick=()=>d.close();
+  $('#add').onclick=()=>{col[key]={id,lang:l,name:c.name,localId:c.localId,image:c.image,set:c.set.id,...prices(p),paid:+$('#paid').value||'',wish:+$('#wish').value||'',gr:$('#gr').value,note:$('#note').value};save();done()};
+  if($('#del'))$('#del').onclick=()=>{delete col[key];save();done()};
+}
+$('#main').onclick=e=>{const t=e.target.closest('.tile');if(t)open(t.dataset.id,t.dataset.l)};
+(async()=>{if(sb){const{data}=await sb.auth.getSession();user=data.session?.user||null;
+  if(user){const r=await sb.from('sammlung').select('data').maybeSingle();if(r.error){user=null;alert('Cloud-Sammlung nicht ladbar. Es wird nichts überschrieben.')}else if(r.data)col=r.data.data;else save()}}
+  go('Karte scannen')})();
+</script></body></html>
