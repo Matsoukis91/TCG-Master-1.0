@@ -34,16 +34,12 @@ dialog img,#preview{max-width:100%;max-height:300px}
 <header><h1>TCG Master</h1><nav id="nav"></nav></header>
 <main id="main"></main><dialog id="dlg"></dialog>
 <script>
-// Für echte Konten: Supabase-Projekt anlegen und hier eintragen.
-// SQL: create table sammlung(user_id uuid primary key references auth.users, data jsonb);
-// alter table sammlung enable row level security;
-// create policy own on sammlung for all using (auth.uid()=user_id) with check (auth.uid()=user_id);
-const SUPABASE_URL='', SUPABASE_KEY='';
+const SUPABASE_URL='https://jfbryohlajssdedcarts.supabase.co', SUPABASE_KEY='sb_publishable_XfOxcIAAnlztnomoeoIlmA_OHBXh316';
 const sb = SUPABASE_URL && window.supabase ? supabase.createClient(SUPABASE_URL,SUPABASE_KEY) : null;
 const $=s=>document.querySelector(s), API='https://api.tcgdex.net/v2/';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const eur=n=>n==null?'keine Daten':Number(n).toLocaleString('de-DE',{style:'currency',currency:'EUR'});
-let col={}, user=null, lang='de', setId='';
+let free=false, col={}, user=null, lang='de', setId='';
 try{col=JSON.parse(localStorage.getItem('deck')||'{}')}catch(e){}
 async function save(){
   trophies();
@@ -177,12 +173,8 @@ const views={
  },
  'Mein Profil':()=>{
   setTimeout(()=>{const t=earned();$('#main').insertAdjacentHTML('beforeend',`<h3>Kamera-Scanner einrichten</h3><div class="row"><input id="gk" type="password" placeholder="Gemini-API-Schlüssel" value="${esc(gkey())}"><button id="gs">Speichern</button></div>`+(t.length?'<h3>Trophäen</h3>'+t.map(medal).join(''):''));$('#gs').onclick=()=>{localStorage.setItem('gkey',$('#gk').value.trim());$('#gs').textContent='Gespeichert'}});
-  $('#main').innerHTML=!sb?'<p>Konten sind noch nicht eingerichtet. Deine Sammlung liegt nur in diesem Browser.</p>'
-  :user?`<p>Angemeldet als ${esc(user.email)}</p><button id="out">Abmelden</button>`
-  :`<div class="row"><input id="em" type="email" placeholder="E-Mail"><input id="pw" type="password" placeholder="Passwort"><button id="in">Anmelden</button><button id="reg">Konto anlegen</button></div>`;
-  const auth=async f=>{const{data,error}=await sb.auth[f]({email:$('#em').value,password:$('#pw').value});if(error)return alert(error.message);if(!data.session)return alert('Bitte bestätige deine E-Mail.');location.reload()};
-  if($('#in')){$('#in').onclick=()=>auth('signInWithPassword');$('#reg').onclick=()=>auth('signUp')}
-  if($('#out'))$('#out').onclick=async()=>{await sb.auth.signOut();try{localStorage.removeItem('deck')}catch(e){}location.reload()};
+  $('#main').innerHTML=`<p>Angemeldet als ${esc(user.email)}<br>${free?'Kostenloser Probe-Account':'Standard-Konto (Abo folgt)'}</p><button id="out">Abmelden</button>`;
+  $('#out').onclick=async()=>{await sb.auth.signOut();try{localStorage.removeItem('deck');localStorage.removeItem('cups')}catch(e){}location.reload()};
  }
 };
 function go(n){$('#nav').innerHTML=Object.keys(views).map(v=>`<button class="${v==n?'on':''}">${v}</button>`).join('');views[n]()}
@@ -209,7 +201,21 @@ async function open(id,l,k){
   if($('#del'))$('#del').onclick=()=>{delete col[key];save();done()};
 }
 $('#main').onclick=e=>{const t=e.target.closest('.tile');if(t)open(t.dataset.id,t.dataset.l,t.dataset.k)};
-(async()=>{if(sb){const{data}=await sb.auth.getSession();user=data.session?.user||null;
-  if(user){const r=await sb.from('sammlung').select('data').maybeSingle();if(r.error){user=null;alert('Cloud-Sammlung nicht ladbar. Es wird nichts überschrieben.')}else if(r.data)col=r.data.data;else save()}}
-  go('Karte scannen')})();
+function login(){
+  $('#main').innerHTML=`<h2>Anmelden</h2><div class="row"><input id="em" type="email" autocomplete="email" placeholder="E-Mail"><input id="pw" type="password" placeholder="Passwort (mind. 6 Zeichen)"></div><div class="row"><button id="in">Anmelden</button><button id="reg">Konto anlegen</button></div><p id="am" class="down"></p>`;
+  const auth=async f=>{$('#am').textContent='Einen Moment …';const{data,error}=await sb.auth[f]({email:$('#em').value.trim(),password:$('#pw').value});
+    if(error)return $('#am').textContent=error.message;if(!data.session)return $('#am').textContent='Bitte bestätige zuerst deine E-Mail.';location.reload()};
+  $('#in').onclick=()=>auth('signInWithPassword');$('#reg').onclick=()=>auth('signUp');
+}
+(async()=>{
+  const stop=t=>$('#main').textContent=t;
+  if(!sb)return stop('Die Anmeldung ist nicht erreichbar. Prüf dein Internet und lade neu.');
+  user=(await sb.auth.getSession()).data.session?.user||null;
+  if(!user)return login();
+  const r=await sb.from('sammlung').select('data').maybeSingle();
+  if(r.error)return stop('Sammlung nicht ladbar: '+r.error.message);
+  if(r.data)col=r.data.data;else await save();
+  free=(await sb.from('konten').select('kostenlos').maybeSingle()).data?.kostenlos;
+  go('Karte scannen');
+})();
 </script></body></html>
